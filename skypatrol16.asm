@@ -126,10 +126,19 @@ sfxFreq     = $EC	; sfx frequency
 sfxVol      = $ED	; sfx volume/timer
 sfxOr       = $EE	; sfx freq OR mask
 ; ---- New RAM (M3+). $EF-$F9 were unused in the prototype. ----
-courseFlags = $EF	; b7 running, b6 landed, b5 fire held, b3-4 course, b0-2 ballast left
-timer       = $F0	; course time left, 1 tick = 128 frames; shown on the blue gauge
-endState    = $F1	; b7 course over, b0 won, b6 soft touchdown (set while flying)
-; $F2-$F9 free (8 bytes). frameHi ($DF) is reclaimable. Stack grows down from $FF.
+courseFlags = $EF	; b7 running, b6 landed, b5 fire held, b3-4 course (0-3), b0-2 ballast left
+timer       = gaugeBlue	; ($B2) course time left, 1 tick = 128 frames - the blue gauge shows it
+		; directly. InitRam leaves $F0 there, a value the timer never reaches.
+endState    = $F1	; b7 course over, b0 won, b6 soft touchdown (set while flying); $84 = next course
+damage      = $F2	; b0-1 envelope tears (0-3), b4-7 grace countdown (x 8 frames)
+windPtr     = $F4	; (2 bytes) -> this course's wind row for the current shift, set each
+		; frame by DispatchGate
+m6Flags     = $DF	; b7-6 attract phase, b5 start request, b4 other player finished,
+		; b3 two-player game, b2 current player (0 = P1), b1-0 other player's course
+p2Score     = $F0	; other player's BCD score: low byte $F0, middle $F3, high $F6
+p2ScoreM    = $F3
+p2ScoreH    = $F6
+; $EF-$F6 are now all in use; $F7 is stack margin. $F7 margin; the stack reaches $F8 at worst (bank 0 hooks). frameHi ($DF) is reclaimable. Stack grows down from $FF.
 
 
 	include "newbanks.asm"	; F6 banks 0 and 1 (new code)
@@ -323,7 +332,7 @@ L0_1116
 	BNE L0_10B8
 	BEQ L0_10C1
 L0_111E
-	JMP K_Ground
+	JMP K_Balloon
 L0_1121
 	STA WSYNC
 	STA HMOVE
@@ -394,20 +403,22 @@ L0_117E
 	LDA bkColor
 	.byte $8D,$09,$00	; STA $09 (abs)
 	JMP K_SkyLoop
-TreeGfx
+BalloonGfx
 	.byte $30,$3C,$7E,$7F,$7F,$FF,$FF,$7F,$7F,$7E,$7E,$7C,$7C,$3C,$30,$24
 	.byte $3C,$24,$24,$7E,$7E,$7E,$00
-TreeColors
+BalloonColors
 	.byte $44,$38,$C8,$C8,$B6,$D4,$D4,$D4,$1A,$1C,$38,$38,$22,$22,$08,$08
 	.byte $08,$08,$2A,$2A,$2A,$2A
-TreeHmNusiz
+BalloonShape
 	.byte $05,$25,$05,$15,$05,$F5,$05,$15,$05,$F5,$05,$F5,$05,$15,$E5,$D0
 	.byte $00,$00,$00,$00,$00,$00,$00,$A9,$1E,$85,$A2,$A5,$80,$29,$03,$D0
 	.byte $11,$E6,$A3,$A6,$A3,$E0,$0A,$90,$04,$A2,$00,$86,$A3,$BD,$84,$1D
 	.byte $85,$A1,$A9,$1C,$85,$DA,$A4,$E1,$A5,$80,$29,$03,$D0,$07,$88
 ;----------------------------------------------------------------------
-; Ground band: the 23-line parallax tree/hill strip (TreeGfx with per-line HMP0/NUSIZ0).
-K_Ground
+; Balloon: when the list reaches balloonSlot, the envelope is drawn as a 23-line P0
+; with per-line colour (BalloonColors) and width/offset (BalloonShape), so it looks round
+; and striped. Ground trees are ordinary list objects (type $10).
+K_Balloon
 	.byte $B9,$96,$00	; LDA objX,Y (abs)
 	STA HMP0
 	STA WSYNC
@@ -471,11 +482,11 @@ L0_1242
 L0_125B
 	CPX #$00
 	BMI L0_1228
-	LDA TreeGfx,X
+	LDA BalloonGfx,X
 	STA tmp1
-	LDA TreeColors,X
+	LDA BalloonColors,X
 	STA tmp2
-	LDA TreeHmNusiz,X
+	LDA BalloonShape,X
 	CPX #$16
 	BEQ L0_1233
 L0_1270
@@ -502,11 +513,11 @@ L0_1272
 	TAY
 	CPX #$00
 	BMI L0_1235
-	LDA TreeGfx,X
+	LDA BalloonGfx,X
 	STA tmp1
-	LDA TreeColors,X
+	LDA BalloonColors,X
 	STA tmp2
-	LDA TreeHmNusiz,X
+	LDA BalloonShape,X
 	CPX #$16
 	BEQ L0_1240
 L0_12AC
@@ -529,9 +540,9 @@ L0_12C3
 	STA RESP1
 	CPX #$00
 	BMI L0_12DB
-	LDA TreeGfx,X
+	LDA BalloonGfx,X
 	STA tmp1
-	LDA TreeHmNusiz,X
+	LDA BalloonShape,X
 	STA tmp2
 	STA HMP0
 	JMP L0_131F
@@ -551,9 +562,9 @@ L0_12E9
 	TAY
 	CPX #$00
 	BMI L0_12FF
-	LDA TreeGfx,X
+	LDA BalloonGfx,X
 	STA tmp1
-	LDA TreeHmNusiz,X
+	LDA BalloonShape,X
 	STA HMP0
 	JMP L0_131A
 L0_12FF
@@ -585,7 +596,7 @@ L0_131F
 	STA NUSIZ0
 	LDA tmp1
 	STA GRP0
-	LDA TreeColors,X
+	LDA BalloonColors,X
 	STA COLUP0
 L0_132E
 	INC kCloudRow
@@ -620,15 +631,15 @@ L0_1352
 	NOP
 	BEQ L0_137A
 L0_1362
-	LDA TreeHmNusiz,X
+	LDA BalloonShape,X
 	STA HMP0
-	LDA TreeGfx,X
+	LDA BalloonGfx,X
 	STA WSYNC
 	STA HMOVE
 	STA GRP0
-	LDA TreeColors,X
+	LDA BalloonColors,X
 	STA COLUP0
-	LDA TreeHmNusiz,X
+	LDA BalloonShape,X
 	STA NUSIZ0
 L0_137A
 	CPX #$16
@@ -644,11 +655,11 @@ L0_1380
 	NOP
 	CPX #$00
 	BMI L0_13B8
-	LDA TreeGfx,X
+	LDA BalloonGfx,X
 	TAY
-	LDA TreeColors,X
+	LDA BalloonColors,X
 	.byte $8D,$E9,$00	; STA tmp2 (abs)
-	LDA TreeHmNusiz,X
+	LDA BalloonShape,X
 	STA HMP0
 L0_139D
 	CPX #$16
@@ -738,7 +749,7 @@ L0_1425
 	STA VDELP1
 	BEQ K_Exit
 ;----------------------------------------------------------------------
-; Gauges, top to bottom: blue=gaugeBlue (unused), green=fuel, red=heat.
+; Gauges, top to bottom: blue=gaugeBlue (time left since M3), green=fuel, red=heat.
 K_Gauges
 	LDY #$02
 	STA WSYNC
@@ -1103,7 +1114,7 @@ L1_3034
 	LDA objY,X
 	CLC
 	ADC #$28
-	CMP cloudX+12,X
+	CMP objY-1,X
 	BCC L1_300C
 	LDA #$40
 	STA objType,X
@@ -1171,7 +1182,7 @@ L1_30AD
 L1_30C3
 	JMP UO_Next
 L1_30C6
-	LDA kCloudLine,X
+	LDA objType-1,X
 	CMP #$20
 	BCC L1_30D0
 	CMP #$50
@@ -1180,7 +1191,7 @@ L1_30D0
 	LDA objY,X
 	CLC
 	ADC #$30
-	CMP cloudX+12,X
+	CMP objY-1,X
 	BCC L1_30DF
 	LDA #$00
 	STA gunAnim
@@ -1194,11 +1205,11 @@ L1_30E3
 	BNE L1_30E3
 	STA objType+1,X
 L1_30EA
-	LDA kCloudLine,X
+	LDA objType-1,X
 	STA objType,X
-	LDA cloudType+12,X
+	LDA objX-1,X
 	STA objX,X
-	LDA cloudX+12,X
+	LDA objY-1,X
 	STA objY,X
 	DEX
 	CPX tmp2
@@ -1384,7 +1395,8 @@ StartFrame
 	STA TIM64T
 	INC frame
 	BNE L1_323B
-	INC frameHi
+	NOP			; M6: was INC frameHi (never read); $DF is now m6Flags
+	NOP
 L1_323B
 	LDA #$30
 	STA PF0
@@ -1529,7 +1541,7 @@ WindScroll
 	BCS L1_331F
 	INX
 L1_331F
-	LDA WindTbl,X
+	JSR WindAtX		; M5: was LDA WindTbl,X (per-course winds)
 	STA levelWind
 	LDY windPhase
 	CLC
@@ -1633,7 +1645,7 @@ L1_33C1
 	DEC worldScreen
 L1_33CB
 	LDY worldScreen
-	LDA WorldMap,Y
+	JSR MapAtY		; M5: was LDA WorldMap,Y (per-course map)
 	STA objType,X
 	LDA objY,X
 	BMI L1_3408
@@ -1699,10 +1711,12 @@ L1_3436
 	BCS L1_3495
 	LDA #$80
 	STA tmp3
-	LDA WindTbl,Y
+	LDA (windPtr),Y		; M5: was LDA WindTbl,Y (per-course, shifting winds)
+	NOP			; (keeps the original length)
 	EOR balloonDrift
 	BMI L1_3489
-	LDA WindTbl,Y
+	LDA (windPtr),Y		; M5: was LDA WindTbl,Y (per-course, shifting winds)
+	NOP			; (keeps the original length)
 	SEC
 	SBC balloonDrift
 	BMI L1_3481
@@ -1740,7 +1754,8 @@ L1_3481
 	ADC #$01
 	JMP L1_3457
 L1_3489
-	LDA WindTbl,Y
+	LDA (windPtr),Y		; M5: was LDA WindTbl,Y (per-course, shifting winds)
+	NOP			; (keeps the original length)
 	CLC
 	ADC balloonDrift
 	JMP L1_3457
@@ -1860,7 +1875,7 @@ LogicDone
 ;----------------------------------------------------------------------
 ; Set up kernel pointers/positions, then hand over to bank 0.
 PrepKernel
-	LDA #$80
+	LDA skyColor		; M4: was LDA #$80 (lets the sky flash on a hit)
 	STA COLUBK
 	STA bkColor
 	LDA #$00

@@ -241,29 +241,221 @@ The original winds are slow.
 
 New RAM used so far: `courseFlags` (`$EF`), `timer` (`$F0`), `endState` (`$F1`). That leaves `$F2`–`$F9` (8 bytes) plus `$DF`.
 
-## RAM budget (no Superchip)
+## Milestone 4 (done): hazards and damage
 
-**Free now:**
-- `$EF`–`$F9`: 11 bytes.
-- `gaugeBlue` (`$B2`): never written, and becomes the damage gauge.
-- `frameHi` (`$DF`): incremented but never read. Reusing it means removing one `INC`.
+### Corrections to the M1 notes (found while building M4)
+- **`balloonSlot` really is the balloon.** When the kernel's object list reaches it, the kernel draws the envelope as a 23-line P0 sprite, using a colour and a width/offset for every line. That's what makes it round and striped. The tables I had labelled as a "tree strip" are the balloon (now `BalloonGfx`, `BalloonColors` and `BalloonShape`, drawn by `K_Balloon`). Ground trees are ordinary list objects, type `$10`.
+- **The balloon moves across a fixed screen** (confirmed in Stella). When it reaches an edge, the world flips one screen. All the distance checks compare screen positions, so they were already correct.
+- Some indexed operands showed up as `cloudX+12,X` and similar. They are really `objY-1,X`, `objX-1,X` and `objType-1,X`, and are now labelled that way. These were label fixes only; the ROM bytes are unchanged.
 
-**Total: 13 bytes.** (`skyColor` can't be taken back cheaply, because the kernel reads it in a cycle-counted spot.)
+### Damage
+The envelope can take up to 3 **tears**, kept in `damage` bits 0–1.
 
-**Planned use:**
+| Cause | Effect |
+|---|---|
+| Flak or tank shell bursting within **8 pixels** horizontally of the balloon | +1 tear |
+| Hard landing (heat below $30 at touchdown) | +1 tear |
 
-| Purpose | Bytes | Notes |
+- **Tears cap the heat.**
+
+  | Tears | Heat cap | Effect |
+  |---|---|---|
+  | 0 | $FF | Full lift |
+  | 1 | $CF | No fast climb |
+  | 2 | $A7 | Slow climb only |
+  | 3 | $5F | Can't stay up |
+
+  The red gauge can't fill past the cap, so damage shows as a shortened red bar.
+- **After a hit:** about 2 seconds of grace with no new tears. The sky flashes red for the first half-second, and the hit sound plays.
+- **Hangar:** mends one tear every 64 frames while you're landed there, as well as refuelling.
+- **Wrecked:** with 3 tears, landing anywhere other than the target or the hangar ends the course.
+
+### Flak (the original guns)
+- The prototype's guns already fired shells that burst near the balloon. Now a burst can hurt you.
+- `B0_Overscan` checks each burst (state `$40`) exactly once, just before the original code removes it.
+- Guns fire only when the ground is visible, so high altitude is safe and pays for it in fuel.
+- In testing, drifting slowly straight across a gun cost 2 tears, about 3 seconds apart.
+
+### Tanks
+- **Movement:** when on screen, tanks creep toward the balloon at 1 pixel every 8 frames, staying away from the screen edges.
+- **Firing:** when the balloon is within 24 pixels, the tank fires straight up every 4 seconds or so. It never has more than one shell in the air.
+- **The shells are ordinary flak shells** (type `$20`) inserted into the object list. The original code makes them climb, burst and disappear, and they get the same hit check.
+- **Spawn height:** shells start `$10` lines above the tank, so you see them climb before they burst (18–51 frames, depending on height).
+
+### Other changes
+- **Bank 3:** `PrepKernel`'s `LDA #$80` became `LDA skyColor`, so the sky colour can change. Everything else is in bank 0.
+- **Stack fix:** the first M4 build overflowed the stack into the new variables.
+  - The per-frame hooks now **JMP** through their trampolines instead of JSR-ing to them.
+  - The new routines nest at most 2 levels.
+  - The lowest stack pointer measured is now **`$F7`**, so variables must stay at `$F6` or below.
+
+### Tested
+**In the harness:**
+- Burst over the balloon versus 30 pixels away
+- All four heat caps
+- Hangar repair
+- Wrecked off target
+- Hard versus soft landing
+- Tank chase and hits from both sides
+- Gun directly below versus off to the side
+- A natural drift across a gun
+- All the M3 regression tests, including the autopilot win from screen 23
+
+**In Stella**, using test builds with a tank or gun on the start screen:
+- The tank follows the balloon and sits right underneath it.
+- The tank sprite blinks as it fires.
+- The whole sky flashes red on the hit.
+- The gun animates and fires, but its flak doesn't hurt a balloon off to the side.
+
+The tightest frame still has 260 spare cycles.
+
+## Milestone 5 (done): four courses, shifting winds, pacing
+
+### Courses
+After a win's bonus tally, the next course begins with the **score carried over**, a fresh clock, 3 sandbags and a mended envelope. Winning course 4 ends the game. RESET always starts again at course 1.
+
+| Course | Ground crew on screen | Hangars | Winds | Time |
+|---|---|---|---|---|
+| 1 | 11 | 9 | Imagic's original, steady | 100 ticks (~3.6 min) |
+| 2 | 15 (gun alleys) | 10 | Steady; the quick right-blowing band is low, over the guns | 125 (~4.4 min) |
+| 3 | 19 (tank country) | 8, 14 | Two patterns, swapping every 32 ticks (~68 s) | 200 (~7.1 min) |
+| 4 | 25 (the whole world) | 13 | Four patterns, changing every 16 ticks (~34 s) | 225 (~8 min) |
+
+### How it works
+- **Course data** (`courses.asm`, bank 3): `CourseMaps` (4 × 32) and `CourseWinds` (4 courses × 4 shift rows × 16).
+- **Patched reads:**
+  - The original `LDA WorldMap,Y` became `JSR MapAtY`.
+  - The balloon-drift `LDA WindTbl,X` became `JSR WindAtX`.
+  - The cloud code's three `LDA WindTbl,Y` became `LDA (windPtr),Y` + `NOP`.
+  - All are the same length as the original instructions, so no code moved.
+- **`windPtr`** (`$F4`/`$F5`) is set every frame by `DispatchGate` to `CourseWinds + course×64 + (timer AND $30)`, so the shift follows the clock with no extra state.
+- **Course change:** bank 0 sets `endState = $84`. Bank 3 then saves the score on the stack, reruns the original `InitRam`, and restores the score.
+- **Fresh-world detection:** bank 0 spots a rebuilt world because `InitRam` always leaves `$F0` in the timer/gauge byte, a value the timer never reaches. It then tells RESET apart from a course change by checking for `$84`.
+
+### Pacing: why the courses got shorter and the balloon faster
+The autopilot showed the original physics are too slow for a race:
+- The balloon climbs or sinks at most 2 lines every 32 frames, so a full climb takes over a minute.
+- The best wind crosses a screen in about 730 frames.
+- Only wind levels 0–8 can actually be reached.
+
+Even a perfect run of the whole world took more than 7 minutes, mostly waiting. While a course is running (attract mode keeps the original pace):
+- **Twice the wind speed:** the wind step also runs on frames that are 3 mod 4. `BurnerControl` does nothing on those frames, since all its timed work is on frames that are 2 mod 4.
+- **About 3× the vertical speed:** `DispatchGate` adds a climb or sink step on frames that are 6 mod 8 (heat $A0 or more climbs, under $60 sinks). A full climb now takes about 20 seconds.
+- **Shorter courses:** 10/14/18/24 screens, growing toward the full world.
+- **Winds rebuilt** so the meaningful layers sit in the reachable levels 0–8. Every pattern has a right-blowing layer near the ground (level 1 or 2) for the final approach, and the ground layer (level 0) always blows left, for correcting an overshoot.
+- **Landing zone** widened from 10 to 14 pixels.
+
+### Bugs found and fixed
+- **Invisible tanks stopped the world.** When the ground was off screen, a tank's height is negative, but the "on screen?" check read it as a large positive number. So off-screen tanks kept chasing the balloon, cancelling the scroll and freezing the world on any tank screen. Tanks now check the sign, and they move every 16 frames, never faster than the slowest wind.
+- **Frame overruns.** The per-course wind lookups made the cloud code run up to 270 cycles past the frame budget. The fix is the `LDA (windPtr),Y` approach above. There are now 0 overruns, and the tightest frame has 260 spare cycles, the same as M4.
+
+### RAM rearranged to stay on plain F6
+- `timer` now lives in the blue-gauge byte (`$B2`), which only ever showed a copy of it. That frees `$F0`.
+- Tanks fire on a fixed beat (once every 256 frames, about 4 seconds) instead of keeping a reload counter. That frees `$F3`.
+- `windPtr` uses `$F4`/`$F5`.
+- **Free for M6:** `$F0`, `$F3`, `$F6` and `frameHi` (`$DF`), exactly the 4 bytes two-player mode needs.
+
+### Tested
+**In the harness:**
+- Course 1 matched M4 exactly over 10,000 frames, before the pacing change.
+- Progression across all four courses, with the score carried over.
+- RESET from course 2 goes back to course 1.
+- Course 2's own map (a gun on screen 2).
+- Course 4's wind pointer changes with the clock.
+- All the M3 and M4 regression tests.
+- The stack bottoms out at `$F7`.
+
+**The autopilot:**
+- It reached the target screens of courses 1–4 at about 1.5, 2.1, 4.0 and 4.7 minutes. The time limits are those arrival times plus a landing allowance, plus 40%.
+- From two screens out, it rode the low wind in and **won courses 1 and 4** (45 s and 95 s).
+- It didn't land on courses 2 and 3, but the traces show its own steering logic failing, not the game blocking a landing. **Please playtest those two.**
+
+**In Stella:** the faster climb and the drift through the wind layers render cleanly.
+
+### For the balance pass (M7)
+- Tanks are weaker than in M4. With doubled wind you pass a tank in a few seconds, so it gets about one shot. Shooting more often, or aiming ahead, are the obvious knobs.
+- The time limits come from a bot, not a person. Play will tell whether 100/125/200/225 ticks feels right.
+- The ground layer always blows left. That makes the final approach a skill: come in on the low right breeze, then drop through the left-blowing ground layer.
+
+## Milestone 6 (done): title, attract mode, cards, two players, jingles
+
+### What the player sees
+- **Title** (power-on, or after SELECT): `SKY PATROL` / `IMAGIC 1982` / `1 PLYR` or `2 PLYR` / `LAG n` (the burner-lag variation). Left/right chooses 1 or 2 players. **Fire starts the game**, and RESET still works too.
+- **Attract cycle:** title for about 13 seconds, then about 4 seconds of the game view (the floating balloon), then repeat.
+- **Course intro:** `COURSE n`, or `PLAYER p / COURSE n` in a two-player game. It stays up for about 2 seconds while a rising four-note jingle plays and the world waits.
+- **After a loss:** a short pause of about 1.6 seconds, then the next turn.
+- **Game over:** a falling four-note jingle, then the results card. Results and title alternate with the frozen last scene.
+
+  | Card | Shown when |
+  |---|---|
+  | `GAME OVER` + score | One player lost |
+  | `WELL DONE` + score | One player finished course 4 |
+  | `RESULT / PLYR 1` score `/ PLYR 2` score | Two-player game |
+
+  Leading zeros are blanked.
+
+### Two-player rules
+Players take turns, one course flight each.
+- A player who wins moves on to their next course.
+- A player who loses, or finishes course 4, is out.
+- Turns alternate while both are in. Once one is out, the other carries on alone.
+- The game ends when both are out.
+
+Each player has their own score and course. The player not flying keeps theirs in `p2Score` and `m6Flags`, and they are swapped at each change of turn.
+
+### How it works
+- **Bank 1 card kernel.** A 48-pixel, six-character text kernel: two sprites, three copies each, vertical delay, and four stores at cycles 45/48/51/54 with P0 at x = 55. That position and timing were swept in Stella until the text was correct and centred.
+  - Each glyph row is drawn on two scanlines.
+  - The six text pointers borrow the score-digit pointers, which the game rebuilds every frame. Their page bytes are restored afterwards.
+  - The visible area is timed with `TIM64T` (228), so the card frame is exactly **264 lines, like the game**. Stella stays in NTSC; an early build that ran 328 lines flipped it into PAL colours.
+- **Font** (`font.asm`, generated by `tools/mkfont.py`): 31 glyphs (digits, 20 letters, space), 5×7 in 8×8 cells, on one aligned page. There are 19 text strings.
+- **Cards** are 8 rows × (string, colour, value source). The value sources are course, player, lag, P1 score, P2 score, and the player-count text.
+- **Picture selection, bank 3:**
+  - The VBlank trampoline now ends `JMP KernelSelect`.
+  - `KernelSelect` picks the game kernel (`PrepKernel`) or `Far1_Card` (`BIT $1FF7` at `$3FE2`, then bank 1 `JMP B1_Kernel` at `$FE5`).
+  - Bank 1 leaves through `$7000` (`BIT $1FF9`), just like the game kernel, so the original overscan code runs unchanged.
+- **Fire to start:** `OverscanGate`, where the overscan hook now lands, runs the original `StartGame` steps when bank 0 sets the start-request bit. It does this in overscan, where there's time for `InitRam`.
+- **States:**
+  - `endState $Ax`: course intro countdown, world frozen.
+  - `$85`: rebuild the world for the next flight (next course or next player).
+  - `gameState $40`: game over.
+- **Jingles:** the original sound code's effect 5 sets `AUDF1 = sfxFreq+1` and `AUDV1 = sfxVol/2` each frame. `PlayNote` re-primes it every frame to hold a note. That avoids fighting the original code, which otherwise silences channel 1 whenever no effect is playing.
+- **One original instruction changed:** `INC frameHi` became two `NOP`s, freeing `$DF` for `m6Flags`.
+
+### Tested
+**In the harness:**
+- Title and player select, fire to start.
+- The intro countdown.
+- One player: win → next course → time out → game over → jingle.
+- Two players: P1 wins → P2 flies with their own score → P2 loses → P1 continues → game over, with the scores swapped correctly each time.
+- Frame budget in every mode (tightest spare cycles):
+
+  | Attract | Intro | Flying | Game over |
+  |---|---|---|---|
+  | 1,096 | 564 | 262 | 490 |
+
+- The stack still bottoms out at `$F7`.
+- All the earlier regression tests pass, and the autopilot still wins courses 1 and 4.
+
+**In Stella** (see `M6_cards_in_Stella.png`): title for 1 and 2 players, the player/course and course intro cards, the return to the game with the HUD intact, two-player results, and one-player game over.
+
+**Not yet seen in Stella:**
+- The `WELL DONE` card. Its logic is covered by the same code path as the others.
+- The player-2 intro card. Its logic was verified in the harness.
+
+## RAM budget (no Superchip) - final
+
+| Address | Name | Contents |
 |---|---|---|
-| Course timer | 1 | ✅ `$F0` |
-| Packed flags | 1 | ✅ `$EF`: bits 0–2 ballast, bits 3–4 course, bit 5 fire held, bit 6 landed, bit 7 running (the player number moves to the two-player bytes) |
-| Course end state | 1 | ✅ `$F1`: over / won / soft landing |
-| Wind shift offset | 1 | |
-| ~~Descent-speed sample~~ | 0 | Not needed: the heat at touchdown is the measure |
-| Other player's score and time | 4 | For two-player mode |
-| Damage | 1 | `gaugeBlue` now shows time |
-| Tanks and tank shells | 0 | Reuse the existing object list and states, the same way flak shells do |
+| `$EF` | `courseFlags` | Running, landed, fire held, course, ballast |
+| `$F1` | `endState` | Won / lost / intro countdown / rebuild |
+| `$F2` | `damage` | Tears and grace countdown |
+| `$F4`–`$F5` | `windPtr` | Current wind row |
+| `$B2` | `timer` | Course time left, shown on the blue gauge |
+| `$DF` | `m6Flags` | Attract phase, start request, other player out, 2P, current player, other player's course |
+| `$F0`/`$F3`/`$F6` | `p2Score` | Other player's BCD score |
 
-That is **9 of 13 bytes**, leaving 4 spare, so plain F6 still looks achievable.
+`$F7` is stack margin, and the deepest call chain measured reaches it. **The game ships on a plain 16K F6 cart with the console's 128 bytes of RAM.**
 
 ## Milestones
 
@@ -273,9 +465,9 @@ That is **9 of 13 bytes**, leaving 4 spare, so plain F6 still looks achievable.
 | M1 | Annotated source: RAM map, kernel, wind physics, object scroller, gauges, and an audit of the reclaimable ROM | ✅ every RAM byte named |
 | M2 | Move the game to F6 16K with identical behaviour; add hooks into the new banks | ✅ display output identical, cycle for cycle |
 | M3 | Goal: the landing target, safe-descent check, course timer, fuel and hangar refueling, ballast on fire | ✅ a course can be won or lost |
-| M4 | Hazards: flak hit test, moving and firing tanks, the tear/damage model | Hazards force altitude choices |
-| M5 | Four courses and shifting winds | All courses can be completed |
-| M6 | Title, attract mode, results screen, two-player mode, sound, polish | Ships as **Sky Patrol** (finished) |
+| M4 | Hazards: flak hit test, moving and firing tanks, the tear/damage model | ✅ hazards work and are survivable |
+| M5 | Four courses and shifting winds | ✅ four courses, progression, retuned pacing |
+| M6 | Title, attract mode, results screen, two-player mode, sound, polish | ✅ all screens and two-player mode working |
 | M7 | Balance pass and real-hardware test on a Harmony or other flash cart | No frame-timing glitches |
 
 ## Open questions

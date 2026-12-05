@@ -64,6 +64,14 @@ def run(sym,final):
             for x in arg.split(','):
                 v=num(x,sym) or 0;out[org]=v&0xff;out[org+1]=v>>8;org+=2;pc+=2
             maxo=max(maxo,org);continue
+        if mn=='ALIGN':
+            n=num(arg,sym) or 256;pad=(-pc)%n
+            for k in range(pad): out[org+k]=0xFF
+            org+=pad;pc+=pad;maxo=max(maxo,org);continue
+        if mn=='ALIGN256':
+            pad=(-pc)%256
+            for k in range(pad): out[org+k]=0xFF
+            org+=pad;pc+=pad;maxo=max(maxo,org);continue
         if mn in('DS','DS.B'):
             a2=arg.split(',');PC[0]=pc;n=num(a2[0],sym) or 0;f=num(a2[1],sym) if len(a2)>1 else 0
             for k in range(n): out[org+k]=f&0xff
@@ -102,3 +110,5 @@ def run(sym,final):
 sym={}
 run(sym,False);run(sym,False);b=run(sym,True)
 open(sys.argv[2],'wb').write(b);print(sys.argv[2],len(b),'bytes')
+import json
+open(sys.argv[2]+'.sym','w').write(json.dumps({k:v for k,v in sym.items() if isinstance(v,int)}))  # SYMFILE
