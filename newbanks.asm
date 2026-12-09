@@ -373,8 +373,8 @@ TK_Step
 	LDX gndSlot
 	STA objX,X
 TK_Fire
-	LDA frame		; fire on a fixed beat: once every 256 frames
-	AND #$F0		; (we only get here when frame AND $0F = 0)
+	LDA frame		; fire on a fixed beat: once every 128 frames
+	AND #$70		; (we only get here when frame AND $0F = 0) - M7
 	BEQ TK_Ready
 TK_Rts
 	RTS

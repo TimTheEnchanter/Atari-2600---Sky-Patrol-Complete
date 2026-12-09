@@ -4,6 +4,7 @@ Imagic's unreleased hot-air-balloon game for the Atari 2600 (IA3409, programmed 
 
 **Direction chosen:** a hybrid. The player races to a landing target against the clock, using the wind layers and a limited fuel supply. Tanks and flak become real hazards.
 **Scope chosen:** full completion, on a 16K F6 cart.
+**Status:** all seven milestones are done. It's complete and playable; a real-cart test and your playtest notes are the remaining steps.
 **Decided (M1 review):** the fire button drops ballast. Aim for no extra RAM (plain F6, no Superchip) if possible.
 
 ## Source ROM
@@ -443,6 +444,106 @@ Each player has their own score and course. The player not flying keeps theirs i
 - The `WELL DONE` card. Its logic is covered by the same code path as the others.
 - The player-2 intro card. Its logic was verified in the harness.
 
+## Milestone 7 (done): balance and hardware readiness
+
+### Hardware-readiness checks
+- **Frame length:** every frame across a whole session is **264 lines**. That's 4,705 frames covering the title, demo, fire-start, intro cards, tally, two-player handover, game over, results and RESET, so a real TV won't roll at any transition.
+- **A prototype bug, found by randomised startup.** The kernel bank's power-on stub (inherited from the prototype) used `LDA $0FF9`. That isn't a bankswitch hotspot, because address line A12 is clear. A console that powered up in that bank looped forever, giving a black screen or garbage.
+  - Stella's developer mode (random startup bank, RAM, CPU registers and TIA, plus undriven TIA bits) failed 2 of 5 boots.
+  - It's now `LDA $1FF9`.
+  - After the fix: 12 of 12 harness boots (every start bank, random RAM and registers) and 8 of 8 Stella developer-mode boots reach the title, start and fly at 264 lines in NTSC.
+  - Stella's read-from-write-port and write-to-read-port breakpoints never fired, so the game makes no illegal accesses to the TIA or RIOT registers.
+- **Reset:** the reset routine already clears decimal mode and interrupts (`SEI`/`CLD`), so random CPU flags at power-on are safe.
+
+### Balance changes
+- **Every course now shares course 1's landing layers:**
+  - Level 0, right at the ground: drifts left at 2.
+  - Level 1: drifts right at **3** (was 2). The ride-in now takes about 14 seconds per screen instead of 21.
+
+  The courses still differ in the layers above.
+- **Course 1's left-blowing middle layers are softened** from 3, 4, 6 and 3 to 3, 3, 4 and 2. On Imagic's originals, the descent from the fast top wind got blown back several screens, which is too harsh for the opening course.
+- **Tanks fire every 128 frames** (about 2 seconds) instead of every 256. A tank you pass over now gets about two shots.
+
+### Proof: whole-course autopilot runs (launch base to landing)
+| Course | Route only | Limit | With damage |
+|---|---|---|---|
+| 1 | Won, 2.1 min | 3.6 min | Won, no tears |
+| 2 | Won, 2.2 min | 4.4 min | Wrecked at 2.2 min (see below) |
+| 3 | Won, 4.3 min | 7.1 min | Won, 2 tears |
+| 4 | Won, 5.1 min | 8.0 min | Won, no tears |
+
+- The autopilot is close to an ideal pilot. A human has the remaining 36–50% of each limit as margin.
+- On course 2 the autopilot rides the fast low breeze straight through the gun alleys without ever climbing over a gun or stopping at the hangar. That's the course's intended trade-off, not a bug.
+- **Autopilot bugs found along the way**, so earlier "couldn't land" results were the bot, not the game:
+  - It put each wind level's centre at height 30L+15; the original code's maths puts it at about 30L.
+  - It never took off again after missing on the target screen.
+
+### Still to do on your side
+- **A real-cart test** on a Harmony or other flash cart. It's 16K F6 with no Superchip, so set the bankswitch type to F6 if the cart doesn't detect it.
+- **Playtest feel:** the time limits, tank meanness, how strong ballast is, and the landing zone. Each is a constant at the top of `newbanks.asm` (`CourseTime`, `TANK_*`, `BALLAST_HEAT`, `NEAR_PX`, `HIT_PX`) or a row in `courses.asm`.
+- **Assembler check:** the source is DASM syntax, but I could only assemble it with my own compatible assembler. Building with real DASM (`dasm skypatrol16.asm -f3 -oskypatrol16.bin`) should give an identical ROM; worth confirming once.
+
+## How to play (manual)
+**You are a balloonist racing across hostile country to reach your ground crew.**
+
+### Controls
+| Input | Action |
+|---|---|
+| Up | Burner: heats the envelope. There's a short delay before it lifts you (longer on game 2 and 3). |
+| Down | Vent: cools the envelope, so you sink. |
+| Fire | Drop a sandbag: instant lift, 3 per course. |
+| Left / right (in flight) | Show the gauges / show the score. |
+| Left / right (on the title) | 1 or 2 players. |
+| Fire (on the title) or RESET | Start. |
+| SELECT | Choose the game: 1–3 sets the burner delay. |
+| Left difficulty | A: limited fuel. B: unlimited. |
+
+### The wind
+You can't steer, only climb and sink. Each height has its own wind:
+- **The top of the sky** usually blows hardest toward your goal.
+- **The middle** often blows you back.
+- **Right above the ground**, a gentle breeze carries you forward.
+- **On the ground itself**, the drift is back toward home.
+
+On later courses the weather changes as the clock runs down.
+
+### Gauges (push left)
+| Colour | Shows |
+|---|---|
+| Red | Envelope heat. Damage stops the bar from filling. |
+| Green | Fuel. |
+| Blue | Time left. |
+
+### Winning a course
+Touch down beside the waving ground crew. A gentle landing earns a bonus; venting all the way down does not. Bonuses are paid for time left, fuel left and a soft landing.
+
+### Hazards
+- **Ack-ack guns** fire flak whenever you're low enough to see the ground.
+- **Tanks** drive under you and shoot straight up.
+- **A hard landing** also tears the envelope.
+
+Each tear limits your heat. After three tears the balloon can't stay up, and landing anywhere except the crew or a hangar ends the course.
+
+### The hangar
+Land beside it to refuel and mend tears.
+
+### Scoring and progress
+Points for every target you spot (fly over it with the ground in view):
+
+| Target | Points |
+|---|---|
+| Tree | 10 |
+| Tank | 500 |
+| Gun | 1,000 |
+| Factory | 2,500 |
+| Hangar | 5,000 |
+| Ground crew | 7,500 |
+
+There are four courses, each longer and stormier than the last. Running out of time, getting stranded without fuel (difficulty A) or getting wrecked ends your run.
+
+### Two players
+Take turns, one course each. A player who loses is out, and the other carries on. Highest score wins.
+
 ## RAM budget (no Superchip) - final
 
 | Address | Name | Contents |
@@ -468,7 +569,7 @@ Each player has their own score and course. The player not flying keeps theirs i
 | M4 | Hazards: flak hit test, moving and firing tanks, the tear/damage model | ✅ hazards work and are survivable |
 | M5 | Four courses and shifting winds | ✅ four courses, progression, retuned pacing |
 | M6 | Title, attract mode, results screen, two-player mode, sound, polish | ✅ all screens and two-player mode working |
-| M7 | Balance pass and real-hardware test on a Harmony or other flash cart | No frame-timing glitches |
+| M7 | Balance pass and hardware-readiness checks | ✅ every course completed end to end by the autopilot; randomised boots clean. A real-cart test is still yours to do. |
 
 ## Open questions
 

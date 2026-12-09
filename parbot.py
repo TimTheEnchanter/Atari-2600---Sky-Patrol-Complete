@@ -5,7 +5,9 @@ sys.argv,args=sys.argv[:1],sys.argv[1:]
 exec(open('/home/claude/tools/probe.py').read())
 rom,course,maxf=args[0],int(args[1]),int(args[2])
 n=open(rom,'rb').read();b3=n[0x3000:0x4000]
-cw=b3.find(bytes([0x82,0x02,0x83,0x84,0x86,0x83,0x03,0x05,0x07,0x07,0x07,0x05,0x02,0x07,0x04,0x01]*4))
+import json as _j
+_sym=_j.load(open(rom+'.sym')) if __import__('os').path.exists(rom+'.sym') else {}
+cw=_sym['CourseWinds']-0x3000
 def px(a):
     f=a>>4;f=f-16 if f>7 else f
     return (a&15)*15-f
@@ -33,13 +35,13 @@ def bot(s):
             sign=1 if d>0 else -1
             ok=[L for L in range(3) if v(L,sign)>0]
             L=max(ok,key=lambda k:v(k,sign)) if ok else 0
-            tgt=L*30+15
+            tgt=L*30
             s.W(0xB4,0xC0 if h<tgt-6 else (0x50 if h>tgt+6 else 0x80))
     else:
         sign=1 if scr<target else -1
         span=range(3) if scr>=target-2 else range(9)    # ride in low for the last screens
         best=max(span,key=lambda L:(v(L,sign),L))
-        tgt=best*30+15
+        tgt=best*30
         s.W(0xB4,0xC0 if h<tgt-6 else (0x50 if h>tgt+6 else 0x80))
     if TRACE and s.m.frames%400==0: print(s.m.frames-t0,'scr',scr,'balloonX %02X Y %02X alt %d h %d lvlWind %02X heat %02X gnd %02X objX %s'%(R(0x96+R(0xC2)),y,alt,h,R(0xE2),R(0xB4),R(0x84+gs),' '.join('%02X'%R(0x96+i) for i in range(4))))
     if R(0xF1)&0x80: return 'stop'

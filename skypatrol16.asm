@@ -1056,7 +1056,8 @@ GaugePF2
 	.byte $00,$50,$50,$50,$50,$00,$00,$00,$00,$40,$40,$40,$40,$00,$00,$00
 	.byte $00,$A8,$A8,$A8,$A8,$00,$00,$00,$00,$A0,$A0,$A0,$A0,$00,$00,$00
 	.byte $00,$80,$80,$80,$80,$00
-	LDA $0FF9
+	LDA $1FF9		; M7 fix: was LDA $0FF9, which is not a hotspot (A12
+				; clear), so powering up in this bank looped forever
 	.byte $4C,$F0,$1F,$00,$00
 L0_1FF8
 	.byte $00,$00,$F0,$1F,$F0,$1F,$F0,$1F
